@@ -1,3 +1,12 @@
+import os
+import sys
+
+# Prefer X11/XWayland when DISPLAY is available so GLFW and OpenCV Qt avoid
+# Wayland libdecor/OpenGL warnings; must run before importing mujoco/glfw/cv2.
+if sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
+    os.environ.pop("WAYLAND_DISPLAY", None)
+    os.environ["XDG_SESSION_TYPE"] = "x11"
+
 import time
 import mujoco
 import mujoco.viewer
