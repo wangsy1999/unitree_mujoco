@@ -15,6 +15,8 @@ from unitree_sdk2py.utils.thread import RecurrentThread
 
 import config
 if config.ROBOT=="g1":
+    from unitree_sdk2py.idl.unitree_hg.msg.dds_ import IMUState_
+    from unitree_sdk2py.idl.default import unitree_hg_msg_dds__IMUState_ as IMUState_default
     from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowCmd_
     from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_
     from unitree_sdk2py.idl.default import unitree_hg_msg_dds__LowState_ as LowState_default
@@ -25,6 +27,7 @@ else:
 
 TOPIC_LOWCMD = "rt/lowcmd"
 TOPIC_LOWSTATE = "rt/lowstate"
+TOPIC_SECONDARY_IMU = "rt/secondary_imu"
 TOPIC_HIGHSTATE = "rt/sportmodestate"
 TOPIC_WIRELESS_CONTROLLER = "rt/wirelesscontroller"
 
@@ -63,6 +66,25 @@ class UnitreeSdk2Bridge:
                 self.have_imu_ = True
             if name == "frame_pos":
                 self.have_frame_sensor_ = True
+
+        # The G1 torso IMU is separate from LowState's pelvis IMU. Resolve
+        # sensor addresses by name: XML sensor ordering is not an API.
+        self.secondary_imu_puber = None
+        if config.ROBOT == "g1" and self.num_motor == 29:
+            self.secondary_imu_sensors = {}
+            for field, name, dimension in (
+                ("quaternion", "secondary_imu_quat", 4),
+                ("gyroscope", "secondary_imu_gyro", 3),
+                ("accelerometer", "secondary_imu_acc", 3),
+            ):
+                sensor = mujoco.mj_name2id(mj_model, mujoco.mjtObj.mjOBJ_SENSOR, name)
+                if sensor < 0 or mj_model.sensor_dim[sensor] != dimension:
+                    raise ValueError(f"G1 29DOF requires torso IMU sensor {name} ({dimension} values)")
+                address = int(mj_model.sensor_adr[sensor])
+                self.secondary_imu_sensors[field] = slice(address, address + dimension)
+            self.secondary_imu = IMUState_default()
+            self.secondary_imu_puber = ChannelPublisher(TOPIC_SECONDARY_IMU, IMUState_)
+            self.secondary_imu_puber.Init()
 
         # Unitree sdk2 message
         self.low_state = LowState_default()
@@ -235,6 +257,20 @@ class UnitreeSdk2Bridge:
                 self.low_state.wireless_remote[20:24] = packs[3]
 
             self.low_state_puber.Write(self.low_state)
+            self.PublishSecondaryImu()
+
+    def PublishSecondaryImu(self):
+        if self.secondary_imu_puber is None or self.mj_data is None:
+            return
+        for field, indices in self.secondary_imu_sensors.items():
+            setattr(self.secondary_imu, field, self.mj_data.sensordata[indices].tolist())
+        w, x, y, z = self.secondary_imu.quaternion
+        self.secondary_imu.rpy = [
+            float(np.arctan2(2 * (w*x + y*z), 1 - 2 * (x*x + y*y))),
+            float(np.arcsin(np.clip(2 * (w*y - z*x), -1, 1))),
+            float(np.arctan2(2 * (w*z + x*y), 1 - 2 * (y*y + z*z))),
+        ]
+        self.secondary_imu_puber.Write(self.secondary_imu)
 
     def PublishHighState(self):
 
